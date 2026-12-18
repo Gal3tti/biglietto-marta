@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1f1b">
+<title>C'è un biglietto per te</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎀</text></svg>">
+<style>
+  :root {
+    --bg: #0f1f1b;
+    --cream: #f3e6c8;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #open {
+    position: fixed;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: 1rem;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #open:focus-visible {
+    outline: 2px dashed var(--cream);
+    outline-offset: 4px;
+  }
+  .hint {
+    position: fixed;
+    left: 0;
+    right: 0;
+    margin: 0;
+    padding: 0 1rem;
+    text-align: center;
+    font: 500 clamp(1rem, 3.6vw, 1.35rem)/1.4 var(--mono);
+    letter-spacing: .02em;
+    color: var(--cream);
+    opacity: .85;
+    transition: opacity .5s ease;
+    pointer-events: none;
+  }
+  .hint.gone { opacity: 0; }
+</style>
+</head>
+<body>
+
+<canvas id="c" aria-hidden="true"></canvas>
+<button id="open" type="button" aria-label="Apri il biglietto"></button>
+<p class="hint" id="hint">Tocca il fiocco per aprire il biglietto</p>
+
+<script>
+(() => {
+  // Chiave pubblica di Web3Forms: la stessa del sito appuntamento.gal3tti.net va bene
+  const WEB3FORMS_KEY = '24f0e139-6795-4f29-ba80-b2f069ca1532';
+  const NEXT = 'biglietto.html';
+
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const btn = document.getElementById('open');
+  const hint = document.getElementById('hint');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const FONT_FAMILY = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace';
+
+  const RAMP = ' .:-=+*#%@';
+  const dark = [110, 26, 30], light = [236, 96, 84];
+  const COLORS = RAMP.split('').map((_, i) => {
+    const k = i / (RAMP.length - 1);
+    return 'rgb(' + [0, 1, 2].map(j => Math.round(dark[j] + (light[j] - dark[j]) * k)).join(',') + ')';
+  });
+  const SNOW = [
+    { ch: '.', color: 'rgba(170,196,188,.45)' },
+    { ch: '.', color: 'rgba(190,212,205,.65)' },
+    { ch: '*', color: 'rgba(200,220,214,.55)' },
+    { ch: '*', color: 'rgba(225,238,232,.85)' },
+    { ch: '+', color: 'rgba(210,228,222,.7)' }
+  ];
+
+  let W, H, dpr, fs, cw, lh, cols, rows, Ub, bx, by, bandHW, occ, flakes = [];
+  let hover = false, hov = 0;
+  let opening = false, ot0 = 0;
+
+  function hash(a, b) {
+    let h = (a * 374761393 + b * 668265263) | 0;
+    h = (h ^ (h >>> 13)) * 1274126177 | 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  // ---- il fiocco, in coordinate locali (x a destra, y in su) ----
+  const CT = Math.cos(0.3), ST = Math.sin(0.3);
+  const TAIL_A = [0.04, -0.12], TAIL_B = [0.64, -1.1];
+  const TAIL_DX = TAIL_B[0] - TAIL_A[0], TAIL_DY = TAIL_B[1] - TAIL_A[1];
+  const TAIL_LEN2 = TAIL_DX * TAIL_DX + TAIL_DY * TAIL_DY;
+  const TAIL_LEN = Math.sqrt(TAIL_LEN2);
+
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
+  function bow(x, y) {
+    // nodo centrale
+    let e = Math.sqrt((x / 0.21) * (x / 0.21) + ((y - 0.02) / 0.27) * ((y - 0.02) / 0.27));
+    if (e < 1) return clamp01(0.72 + 0.25 * (1 - e) + 0.08 * y - 0.05 * x);
+
+    // anse (specchiate): anelli inclinati verso l'alto
+    const ax = Math.abs(x);
+    const px = ax - 0.68, py = y - 0.30;
+    const u = px * CT + py * ST;
+    const v = -px * ST + py * CT;
+    e = Math.sqrt((u / 0.64) * (u / 0.64) + (v / 0.44) * (v / 0.44));
+    if (e < 1) {
+      let b;
+      if (e > 0.7) b = 0.5 + 0.4 * (1 - Math.abs(e - 0.85) / 0.15); // costa del nastro
+      else b = 0.17 + 0.12 * e;                                      // interno in ombra
+      return clamp01(b + 0.1 * y - 0.07 * x);
+    }
+
+    // code, con la tacca a V in fondo
+    const t = ((ax - TAIL_A[0]) * TAIL_DX + (y - TAIL_A[1]) * TAIL_DY) / TAIL_LEN2;
+    if (t >= 0 && t <= 1) {
+      const lat = Math.abs((ax - TAIL_A[0]) * TAIL_DY - (y - TAIL_A[1]) * TAIL_DX) / TAIL_LEN;
+      if (lat < 0.17) {
+        if (t > 0.88 && lat < (t - 0.88) * 1.6) return -1;
+        return clamp01(0.42 + 0.38 * (1 - lat / 0.17) + 0.1 * y - 0.07 * x);
+      }
+    }
+    return -1;
+  }
+
+  // ---- neve ----
+  function newFlake(anywhere) {
+    const s = SNOW[Math.floor(Math.random() * SNOW.length)];
+    return {
+      x: Math.random() * cols,
+      y: anywhere ? Math.random() * rows : -1 - Math.random() * 4,
+      v: 1.6 + Math.random() * 3.2,
+      ph: Math.random() * 6.28,
+      ch: s.ch,
+      color: s.color
+    };
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fs = Math.max(10, Math.min(15, Math.round(Math.min(W, H) / 48)));
+    ctx.font = fs + 'px ' + FONT_FAMILY;
+    ctx.textBaseline = 'top';
+    cw = ctx.measureText('M').width;
+    lh = Math.round(fs * 1.2);
+    cols = Math.ceil(W / cw);
+    rows = Math.ceil(H / lh);
+    occ = new Uint8Array(cols * rows);
+    flakes = Array.from({ length: Math.round(cols * rows / 45) }, () => newFlake(true));
+
+    Ub = Math.min(W * 0.30, H * 0.20);
+    bx = W / 2;
+    by = H * 0.40;
+    bandHW = 0.2 * Ub;
+
+    // il bottone copre il fiocco, il suggerimento sta sotto
+    btn.style.left = (bx - 1.35 * Ub) + 'px';
+    btn.style.top = (by - 0.85 * Ub) + 'px';
+    btn.style.width = (2.7 * Ub) + 'px';
+    btn.style.height = (2.0 * Ub) + 'px';
+    hint.style.top = (by + 1.1 * Ub + 36) + 'px';
+
+    if (reduce) draw(0);
+  }
+
+  // ---- disegno ----
+  function draw(t) {
+    ctx.fillStyle = '#0f1f1b';
+    ctx.fillRect(0, 0, W, H);
+    ctx.font = fs + 'px ' + FONT_FAMILY;
+    ctx.textBaseline = 'top';
+    occ.fill(0);
+
+    const u = opening ? Math.min(1, (performance.now() - ot0) / 1300) : 0;
+    const eu = u * u * (3 - 2 * u);
+    hov += ((hover ? 1 : 0) - hov) * 0.15;
+
+    const rot = reduce ? 0 : Math.sin(t * 0.9) * 0.035;
+    const sc = (1 + (reduce ? 0 : 0.02 * Math.sin(t * 1.6)) + 0.05 * hov) * (1 + 0.3 * eu);
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+
+    let last = -1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const px = (c + 0.5) * cw, py = (r + 0.5) * lh;
+        let br = -1;
+
+        // fiocco
+        const dx = (px - bx) / (Ub * sc), dy = -(py - by) / (Ub * sc);
+        if (dx > -1.4 && dx < 1.4 && dy > -1.25 && dy < 0.95) {
+          const lx = dx * cr + dy * sr, ly = -dx * sr + dy * cr;
+          br = bow(lx, ly);
+        }
+
+        // nastro verticale che attraversa tutta la pagina
+        if (br < 0) {
+          const adx = Math.abs(px - bx);
+          if (adx < bandHW) {
+            br = 0.22 + 0.2 * (1 - adx / bandHW);
+            if (adx > bandHW * 0.8) br += 0.12;
+          }
+        }
+        if (br < 0) continue;
+
+        // sciogliendo il fiocco tutto si dissolve
+        if (u > 0 && hash(c, r) < eu * 1.1) continue;
+
+        br += (hash(c + 7, r + 3) - 0.5) * 0.06;
+        const idx = Math.max(1, Math.min(RAMP.length - 1, Math.round(br * (RAMP.length - 1))));
+        occ[r * cols + c] = 1;
+        if (idx !== last) { ctx.fillStyle = COLORS[idx]; last = idx; }
+        ctx.fillText(RAMP[idx], c * cw, r * lh);
+      }
+    }
+
+    // neve (mai sopra il fiocco o il nastro)
+    for (const f of flakes) {
+      const c = Math.floor(f.x), r = Math.floor(f.y);
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      if (occ[r * cols + c]) continue;
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.ch, c * cw, r * lh);
+    }
+  }
+
+  // ---- mail al click ----
+  function notify() {
+    if (WEB3FORMS_KEY.indexOf('INSERISCI') === 0) {
+      console.warn('Web3Forms: chiave mancante, la mail non viene inviata.');
+      return;
+    }
+    const when = new Date().toLocaleString('it-IT', {
+      timeZone: 'Europe/Rome', dateStyle: 'full', timeStyle: 'medium'
+    });
+    try {
+      fetch('https://api.web3forms.com/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({
+          access_key: WEB3FORMS_KEY,
+          subject: '🎄 Il biglietto è stato aperto!',
+          from_name: 'Biglietto di Natale',
+          message: 'Il fiocco è stato cliccato: ' + when
+        }),
+        keepalive: true // la richiesta parte anche se la pagina cambia subito
+      }).catch(() => {});
+    } catch (e) { /* la mail è un extra: il biglietto si apre comunque */ }
+  }
+
+  function go() { window.location.href = NEXT; }
+
+  btn.addEventListener('click', () => {
+    if (opening) return;
+    opening = true;
+    ot0 = performance.now();
+    hint.classList.add('gone');
+    notify();
+    setTimeout(go, reduce ? 400 : 1500);
+  });
+  btn.addEventListener('pointerenter', () => { hover = true; });
+  btn.addEventListener('pointerleave', () => { hover = false; });
+  btn.addEventListener('focus', () => { hover = true; });
+  btn.addEventListener('blur', () => { hover = false; });
+
+  // ---- avvio ----
+  resize();
+  window.addEventListener('resize', resize);
+  if (reduce) return;
+
+  const t0 = performance.now();
+  let prev = t0;
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - prev) / 1000);
+    prev = now;
+    const t = (now - t0) / 1000;
+
+    for (const f of flakes) {
+      f.y += f.v * dt;
+      f.x += Math.sin(t * 0.8 + f.ph) * 0.9 * dt;
+      if (f.y > rows) Object.assign(f, newFlake(false));
+    }
+    draw(t);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
